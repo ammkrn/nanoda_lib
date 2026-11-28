@@ -90,11 +90,24 @@ fn use_config(config_path: &Path) -> Result<Option<String>, Box<dyn Error>> {
     if export_file.config.print_axioms && pp_destination.is_none() {
         println!("Exported axioms: {:?}", exported_axioms);
     }
+    if std::env::var_os("NANODA_REPORT_STATS").is_some() {
+        eprintln!(
+            "NANODA_STATS declars={} unique_exprs={} disk_arena={} disk_arena_bytes={} theorem_unfolds={}",
+            export_file.declars.len(),
+            export_file.unique_expr_count(),
+            export_file.is_disk_arena(),
+            export_file.disk_arena_bytes(),
+            export_file.theorem_unfolds(),
+        );
+    }
     if let Some(json_path) = export_file.config.axioms_json_path.as_ref() {
         let payload = serde_json::json!({
             "nanoda_version": env!("CARGO_PKG_VERSION"),
             "declarations_checked": export_file.declars.len(),
             "unique_exprs": export_file.unique_expr_count(),
+            "disk_arena_enabled": export_file.is_disk_arena(),
+            "disk_arena_bytes": export_file.disk_arena_bytes(),
+            "theorem_unfolds": export_file.theorem_unfolds(),
             "exported_axioms": exported_axioms,
             "exported_axiom_components": exported_axiom_components,
             "skipped_axioms": skipped_axioms,

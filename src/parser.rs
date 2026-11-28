@@ -387,6 +387,9 @@ pub(crate) fn parse_export_file<'p, R: BufRead>(
 
 ) -> Result<(crate::util::ExportFile<'p>, Vec<String>), Box<dyn Error>> {
     let mut parser = Parser::new(buf_reader, config);
+    if let Some(arena_dir) = parser.config.disk_arena_dir.as_ref() {
+        parser.dag.exprs = crate::disk_expr::ExprStore::File(Box::new(crate::disk_expr::Disk::new(arena_dir)?));
+    }
     let mut line_buffer = String::new();
 
     loop {
@@ -448,6 +451,7 @@ pub(crate) fn parse_export_file<'p, R: BufRead>(
         config: parser.config,
         mutual_block_sizes: parser.mutual_block_sizes,
         ind_name_to_recursor_names,
+        theorem_unfolds: std::sync::atomic::AtomicUsize::new(0),
     };
     Ok((export_file, parser.skipped))
 }

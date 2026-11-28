@@ -1191,8 +1191,15 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
     fn unfold_def(&mut self, e: ExprPtr<'t>) -> Option<ExprPtr<'t>> {
         let (fun, args) = self.ctx.unfold_apps(e);
         let (name, levels) = self.ctx.try_const_info(fun)?;
-        let (def_uparams, def_value) = self.env.get_declar_val(&name)?;
+        let (is_theorem, def_uparams, def_value) = match self.env.get_declar(&name)? {
+            Declar::Definition { info, val, .. } => (false, info.uparams, *val),
+            Declar::Theorem { info, val, .. } => (true, info.uparams, *val),
+            _ => return None,
+        };
         if self.ctx.read_levels(levels).len() == self.ctx.read_levels(def_uparams).len() {
+            if is_theorem {
+                self.ctx.export_file.theorem_unfolds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             let def_val = self.ctx.subst_expr_levels(def_value, def_uparams, levels);
             Some(self.ctx.foldl_apps(def_val, args.into_iter()))
         } else {

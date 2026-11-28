@@ -31,6 +31,7 @@ pub(crate) fn test_get_export_file<'p>(config_path: Option<&Path>) -> Result<(Ex
             print_axioms: true,
             unsafe_permit_all_axioms: false,
             axioms_json_path: None,
+            disk_arena_dir: None,
             stack_size_bytes: crate::util::default_stack_size_bytes()
         },
         Some(config_path) => Config::try_from(config_path)?,
@@ -158,4 +159,88 @@ fn hash_test0() -> Result<(), Box<dyn Error>> {
             }
         })
     })
+}
+
+#[test]
+fn o02_disk_arena_dir_matches_ram_on_nonempty_export() -> Result<(), Box<dyn Error>> {
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let root = std::env::temp_dir().join(format!("nanoda_o02_nonempty_{}_{}", std::process::id(), nanos));
+    std::fs::create_dir(&root)?;
+    let _guard = TempDirGuard(root.clone());
+
+    let exp_path = root.join("nonempty.export");
+    // Valid NDJSON 3.1.0 with an axiom (`propext`), a definition (`idP : Prop -> Prop`),
+    // and a theorem (`thmId : forall p : Prop, p -> p`).
+    let ndjson = concat!(
+        "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"exporter\":{\"name\":\"lean4export\",\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.33.1\",\"githash\":\"819816b2e0a3bf405af45ae5c7af2491d8f5bee6\"}}}\n",
+        "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"propext\"}}\n",
+        "{\"in\":2,\"str\":{\"pre\":0,\"str\":\"idP\"}}\n",
+        "{\"in\":3,\"str\":{\"pre\":0,\"str\":\"p\"}}\n",
+        "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"h\"}}\n",
+        "{\"in\":5,\"str\":{\"pre\":0,\"str\":\"thmId\"}}\n",
+        "{\"ie\":0,\"sort\":0}\n",
+        "{\"ie\":1,\"bvar\":0}\n",
+        "{\"ie\":2,\"bvar\":1}\n",
+        "{\"ie\":3,\"forallE\":{\"name\":3,\"type\":0,\"body\":0,\"binderInfo\":\"default\"}}\n",
+        "{\"ie\":4,\"lam\":{\"name\":3,\"type\":0,\"body\":1,\"binderInfo\":\"default\"}}\n",
+        "{\"ie\":5,\"forallE\":{\"name\":4,\"type\":1,\"body\":2,\"binderInfo\":\"default\"}}\n",
+        "{\"ie\":6,\"forallE\":{\"name\":3,\"type\":0,\"body\":5,\"binderInfo\":\"default\"}}\n",
+        "{\"ie\":7,\"lam\":{\"name\":4,\"type\":1,\"body\":1,\"binderInfo\":\"default\"}}\n",
+        "{\"ie\":8,\"lam\":{\"name\":3,\"type\":0,\"body\":7,\"binderInfo\":\"default\"}}\n",
+        "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}\n",
+        "{\"def\":{\"name\":2,\"levelParams\":[],\"type\":3,\"value\":4,\"hints\":{\"regular\":1},\"safety\":\"safe\",\"all\":[2]}}\n",
+        "{\"thm\":{\"name\":5,\"levelParams\":[],\"type\":6,\"value\":8,\"all\":[5]}}\n"
+    );
+    std::fs::write(&exp_path, ndjson)?;
+
+    let mk_cfg = |arena: Option<PathBuf>| Config {
+        export_file_path: Some(exp_path.clone()),
+        use_stdin: false,
+        permitted_axioms: Some(vec!["propext".to_owned()]),
+        unpermitted_axiom_hard_error: true,
+        nat_extension: false,
+        string_extension: false,
+        pp_declars: None,
+        pp_options: crate::pretty_printer::PpOptions::default(),
+        unknown_pp_declar_hard_error: true,
+        pp_output_path: None,
+        pp_to_stdout: false,
+        num_threads: 1,
+        print_success_message: true,
+        print_axioms: true,
+        unsafe_permit_all_axioms: false,
+        axioms_json_path: None,
+        disk_arena_dir: arena,
+        stack_size_bytes: crate::util::default_stack_size_bytes(),
+    };
+
+    let (ram_ef, ram_skip) = mk_cfg(None).to_export_file()?;
+    assert!(ram_skip.is_empty());
+    assert!(!ram_ef.is_disk_arena());
+    assert_eq!(ram_ef.disk_arena_bytes(), 0);
+    ram_ef.check_all_declars();
+
+    let arena_dir = root.join("arena");
+    let (disk_ef, disk_skip) = mk_cfg(Some(arena_dir.clone())).to_export_file()?;
+    assert!(disk_skip.is_empty());
+    assert!(disk_ef.is_disk_arena());
+    assert!(disk_ef.disk_arena_bytes() > 0);
+    disk_ef.check_all_declars();
+
+    assert_eq!(ram_ef.declars.len(), 3);
+    assert_eq!(disk_ef.declars.len(), ram_ef.declars.len());
+    assert_eq!(disk_ef.unique_expr_count(), ram_ef.unique_expr_count());
+    assert_eq!(disk_ef.exported_axiom_components(), ram_ef.exported_axiom_components());
+    assert_eq!(disk_ef.theorem_unfolds(), ram_ef.theorem_unfolds());
+
+    drop(disk_ef);
+    assert!(!arena_dir.exists(), "Disk::drop should remove created arena directory cleanly");
+    Ok(())
 }

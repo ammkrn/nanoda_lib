@@ -79,6 +79,7 @@ fn w2_1_no_unable_to_print_axioms_when_pp_disabled() -> Result<(), Box<dyn Error
         print_axioms: true,
         unsafe_permit_all_axioms: false,
         axioms_json_path: None,
+        disk_arena_dir: None,
         stack_size_bytes: crate::util::default_stack_size_bytes(),
     };
     let res = cfg.to_export_file();
@@ -120,6 +121,7 @@ fn w2_1_pp_to_file_flushes_nonempty_axioms() -> Result<(), Box<dyn Error>> {
         print_axioms: true,
         unsafe_permit_all_axioms: false,
         axioms_json_path: None,
+        disk_arena_dir: None,
         stack_size_bytes: crate::util::default_stack_size_bytes(),
     };
     let mut dest = cfg.get_pp_destination()?;
@@ -163,6 +165,7 @@ fn b3_single_component_dotted_axiom_rejected() -> Result<(), Box<dyn Error>> {
         print_axioms: true,
         unsafe_permit_all_axioms: false,
         axioms_json_path: None,
+        disk_arena_dir: None,
         stack_size_bytes: crate::util::default_stack_size_bytes(),
     };
     let res = cfg.to_export_file();

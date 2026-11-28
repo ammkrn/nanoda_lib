@@ -234,7 +234,9 @@ pub struct ExportFile<'p> {
     pub config: Config,
     // Information used for setting EnvLimit during inductive checking.
     pub mutual_block_sizes: FxHashMap<NamePtr<'p>, (usize, usize)>,
-    pub ind_name_to_recursor_names: FxHashMap<NamePtr<'p>, FxHashSet<NamePtr<'p>>>
+    pub ind_name_to_recursor_names: FxHashMap<NamePtr<'p>, FxHashSet<NamePtr<'p>>>,
+    /// Per-check non-semantic count of theorem proof-body unfolds in `TypeChecker::unfold_def`.
+    pub(crate) theorem_unfolds: std::sync::atomic::AtomicUsize,
 }
 
 impl<'p> ExportFile<'p> {
@@ -345,6 +347,21 @@ impl<'p> ExportFile<'p> {
     /// Return the number of interned expressions stored in the export file DAG.
     pub fn unique_expr_count(&self) -> usize {
         self.dag.exprs.len()
+    }
+
+    /// Return `true` iff this export file is actually backed by `ExprStore::File`.
+    pub fn is_disk_arena(&self) -> bool {
+        self.dag.exprs.is_file_backed()
+    }
+
+    /// Return total bytes currently mapped in the file-backed expression arena (0 in RAM mode).
+    pub fn disk_arena_bytes(&self) -> u64 {
+        self.dag.exprs.mapped_bytes()
+    }
+
+    /// Return the number of theorem proof-body unfolds observed during checking of this export.
+    pub fn theorem_unfolds(&self) -> usize {
+        self.theorem_unfolds.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -1034,6 +1051,10 @@ pub struct Config {
     /// Optional path to atomically write a structured JSON verification & axiom receipt.
     #[serde(default)]
     pub axioms_json_path: Option<PathBuf>,
+
+    /// Optional fresh directory for `ExprStore::File` mmap-backed expression interning.
+    #[serde(default)]
+    pub disk_arena_dir: Option<PathBuf>,
 }
 
 impl TryFrom<&Path> for Config {
