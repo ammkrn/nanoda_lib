@@ -685,7 +685,7 @@ impl<'t, 'p: 't> TcCtx<'t, 'p> {
 pub struct LeanDag<'a> {
     pub names: UniqueIndexSet<Name<'a>>,
     pub levels: UniqueIndexSet<Level<'a>>,
-    pub exprs: UniqueIndexSet<Expr<'a>>,
+    pub exprs: crate::disk_expr::ExprStore<'a>,
     pub uparams: FxIndexSet<Arc<[LevelPtr<'a>]>>,
     pub strings: FxIndexSet<CowStr<'a>>,
     pub bignums: Option<FxIndexSet<BigUint>>,
@@ -702,7 +702,7 @@ impl<'a> LeanDag<'a> {
         let mut out = Self {
             names: new_unique_index_set(),
             levels: new_unique_index_set(),
-            exprs: new_unique_index_set(),
+            exprs: crate::disk_expr::ExprStore::memory(),
             uparams: new_fx_index_set(),
             strings: new_fx_index_set(),
             bignums: if config.nat_extension { Some(new_fx_index_set()) } else { None },
