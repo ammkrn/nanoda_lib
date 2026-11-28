@@ -368,7 +368,10 @@ impl<'p> ExportFile<'p> {
                 }
                 for (ss, pp_declar) in pp_declars {
                     if let Some(s) = ctx.with_pp(|pp| pp.pp_declar(pp_declar)) {
-                        if let Err(e) = pp_destination.write_line(s, self.config.pp_options.declar_sep.as_ref().map(|x| x.as_str()).unwrap_or("\n\n")) {
+                        if let Err(e) = pp_destination.write_line(
+                            s,
+                            self.config.pp_options.declar_sep.as_ref().map(|x| x.as_str()).unwrap_or("\n\n"),
+                        ) {
                             errs.push(e)
                         }
                     } else {
@@ -378,11 +381,9 @@ impl<'p> ExportFile<'p> {
                         )));
                     }
                 }
- 
             });
-        } else {
-            if self.config.print_axioms {
-                errs.push(Box::<dyn Error>::from("Unable to print axioms"));
+            if let Err(e) = pp_destination.flush() {
+                errs.push(e);
             }
         }
         errs

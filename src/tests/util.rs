@@ -30,6 +30,7 @@ pub(crate) fn test_get_export_file<'p>(config_path: Option<&Path>) -> Result<(Ex
             print_success_message: true,
             print_axioms: true,
             unsafe_permit_all_axioms: false,
+            axioms_json_path: None,
             stack_size_bytes: crate::util::default_stack_size_bytes()
         },
         Some(config_path) => Config::try_from(config_path)?,

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::ops::{ Shl, Shr };
 use std::convert::TryFrom;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) const fn default_true() -> bool { true }
 
@@ -214,6 +214,14 @@ impl<'t> ExprCache<'t> {
     }
 }
 
+/// Tagged component of a Lean 4 hierarchical `Name` preserving exact structural identity.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NameComponent {
+    Str(String),
+    Num(u64),
+}
+
 pub struct ExportFile<'p> {
     /// The underlying storage for `Name`, `Level`, and `Expr` items (and Strings).
     pub(crate) dag: LeanDag<'p>,
@@ -264,6 +272,79 @@ impl<'p> ExportFile<'p> {
     where
         F: FnOnce(&mut PrettyPrinter<'_, '_, 'p>) -> A, {
         self.with_ctx(|ctx| ctx.with_pp(f))
+    }
+
+    /// Return the exact root-to-leaf tagged component sequence of a `Name` in the export DAG.
+    pub fn name_components(&self, n: NamePtr<'p>) -> Vec<NameComponent> {
+        let mut rev = Vec::new();
+        let mut cur = n;
+        loop {
+            match self.dag.names.get_index(cur.idx()).copied().expect("invalid export NamePtr") {
+                Name::Anon => break,
+                Name::Str(pfx, sfx, _) => {
+                    let s = self.dag.strings.get_index(sfx.idx()).expect("invalid export StringPtr");
+                    rev.push(NameComponent::Str(s.as_ref().to_owned()));
+                    cur = pfx;
+                }
+                Name::Num(pfx, num, _) => {
+                    rev.push(NameComponent::Num(num));
+                    cur = pfx;
+                }
+            }
+        }
+        rev.reverse();
+        rev
+    }
+
+    /// Format a tagged component sequence canonically (escaping empty or dot-containing segments).
+    pub fn format_name_components(comps: &[NameComponent]) -> String {
+        if comps.is_empty() {
+            return "«»".to_owned();
+        }
+        comps
+            .iter()
+            .map(|c| match c {
+                NameComponent::Str(s) => {
+                    if s.is_empty() || s.contains('.') {
+                        format!("«{s}»")
+                    } else {
+                        s.clone()
+                    }
+                }
+                NameComponent::Num(n) => n.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    /// Return the sorted list of exact tagged component sequences for all axioms admitted to the environment.
+    pub fn exported_axiom_components(&self) -> Vec<Vec<NameComponent>> {
+        let mut out: Vec<Vec<NameComponent>> = self
+            .declars
+            .iter()
+            .filter_map(|(name, decl)| match decl {
+                crate::env::Declar::Axiom { .. } => Some(self.name_components(*name)),
+                _ => None,
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Return the sorted display names of all axioms admitted to the environment.
+    pub fn exported_axiom_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .exported_axiom_components()
+            .iter()
+            .map(|c| Self::format_name_components(c))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Return the number of interned expressions stored in the export file DAG.
+    pub fn unique_expr_count(&self) -> usize {
+        self.dag.exprs.len()
     }
 }
 
@@ -949,6 +1030,10 @@ pub struct Config {
     /// This is checked so as to be mutually exclusive with any of the axiom allow list/whitelist features.
     #[serde(default)]
     pub unsafe_permit_all_axioms: bool,
+
+    /// Optional path to atomically write a structured JSON verification & axiom receipt.
+    #[serde(default)]
+    pub axioms_json_path: Option<PathBuf>,
 }
 
 impl TryFrom<&Path> for Config {
@@ -985,10 +1070,24 @@ pub enum PpDestination {
 
 impl PpDestination {
     pub(crate) fn stdout() -> Self { Self::Stdout(BufWriter::new(std::io::stdout())) }
-    pub(crate) fn write_line(&mut self, s: String, sep: &str) -> Result<usize, Box<dyn Error>> {
+    pub(crate) fn write_line(&mut self, s: String, sep: &str) -> Result<(), Box<dyn Error>> {
         match self {
-            PpDestination::File(f) => f.write(s.as_bytes()).and_then(|_| f.write(sep.as_bytes())).map_err(Box::from),
-            PpDestination::Stdout(f) => f.write(s.as_bytes()).and_then(|_| f.write(sep.as_bytes())).map_err(Box::from),
+            PpDestination::File(f) => {
+                f.write_all(s.as_bytes())?;
+                f.write_all(sep.as_bytes())?;
+                Ok(())
+            }
+            PpDestination::Stdout(f) => {
+                f.write_all(s.as_bytes())?;
+                f.write_all(sep.as_bytes())?;
+                Ok(())
+            }
+        }
+    }
+    pub(crate) fn flush(&mut self) -> Result<(), Box<dyn Error>> {
+        match self {
+            PpDestination::File(f) => f.flush().map_err(Box::from),
+            PpDestination::Stdout(f) => f.flush().map_err(Box::from),
         }
     }
 }
@@ -996,7 +1095,7 @@ impl PpDestination {
 impl Config {
     pub fn get_pp_destination(&self) -> Result<Option<PpDestination>, Box<dyn Error>> {
         if let Some(pathbuf) = self.pp_output_path.as_ref() {
-            match OpenOptions::new().write(true).truncate(false).open(pathbuf) {
+            match OpenOptions::new().create(true).write(true).truncate(true).open(pathbuf) {
                 Ok(file) => Ok(Some(PpDestination::File(BufWriter::new(file)))),
                 Err(e) => Err(Box::from(format!("Failed to open pretty printer destination file: {:?}", e))),
             }

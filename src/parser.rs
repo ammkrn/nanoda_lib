@@ -466,9 +466,44 @@ impl<'a, R: BufRead> Parser<'a, R> {
         }
     }
     
+    fn name_matches_permitted_str(&self, n: NamePtr<'a>, permitted: &str) -> bool {
+        if permitted.is_empty() {
+            return false;
+        }
+        let expected: Vec<&str> = permitted.split('.').collect();
+        if expected.iter().any(|seg| seg.is_empty()) {
+            return false;
+        }
+        let mut actual_rev: Vec<&str> = Vec::new();
+        let mut cur = n;
+        loop {
+            match self.dag.names.get_index(cur.idx()).copied().expect("invalid NamePtr") {
+                Name::Anon => break,
+                Name::Str(pfx, sfx, _) => {
+                    let s = self.dag.strings.get_index(sfx.idx()).expect("invalid StringPtr").as_ref();
+                    if s.is_empty() || s.contains('.') {
+                        return false;
+                    }
+                    actual_rev.push(s);
+                    cur = pfx;
+                }
+                Name::Num(_, _, _) => return false,
+            }
+        }
+        if actual_rev.len() != expected.len() {
+            return false;
+        }
+        actual_rev.iter().rev().copied().eq(expected.into_iter())
+    }
+
     fn axiom_permitted(&self, n: NamePtr<'a>) -> bool {
-        self.config.unsafe_permit_all_axioms ||
-            self.config.permitted_axioms.as_ref().map(|v| v.contains(&self.name_to_string(n))).unwrap_or(false)
+        self.config.unsafe_permit_all_axioms
+            || self
+                .config
+                .permitted_axioms
+                .as_ref()
+                .map(|v| v.iter().any(|p| self.name_matches_permitted_str(n, p)))
+                .unwrap_or(false)
     }
 
     fn num_loose_bvars(&self, e: ExprPtr<'a>) -> u16 {
