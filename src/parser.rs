@@ -87,7 +87,8 @@ enum BackRef {
 impl BackRef {
     fn assert_in(self, (idx, inserted): (usize, bool)) {
         if !inserted {
-            panic!("Attempted to insert duplicate Name");
+            eprintln!("Attempted to insert duplicate Name; not supported by this checker");
+            std::process::exit(2);
         }
         let lhs = u32::try_from(idx).unwrap();
         if self != BackRef::In(lhs) {
@@ -102,7 +103,8 @@ impl BackRef {
 
     fn assert_il(self, (idx, inserted): (usize, bool)) {
         if !inserted {
-            panic!("Attempted to insert duplicate Level");
+            eprintln!("Attempted to insert duplicate Level; not supported by this checker");
+            std::process::exit(2);
         }
         let lhs = u32::try_from(idx).unwrap();
         if self != BackRef::Il(lhs) {
@@ -117,7 +119,8 @@ impl BackRef {
 
     fn assert_ie(self, (idx, inserted): (usize, bool)) {
         if !inserted {
-            panic!("Attempted to insert duplicate Expr");
+            eprintln!("Attempted to insert duplicate Expr; not supported by this checker");
+            std::process::exit(2);
         }
         let lhs = u32::try_from(idx).unwrap();
         if self != BackRef::Ie(lhs) {
@@ -381,7 +384,7 @@ enum ExportJsonVal<'a> {
     },
 }
 
-pub(crate) fn parse_export_file<'p, R: BufRead>(
+pub fn parse_export_file<'p, R: BufRead>(
     buf_reader: R,
     config: Config,
 
@@ -503,8 +506,14 @@ impl<'a, R: BufRead> Parser<'a, R> {
             let name_ptr = self.get_name_ptr(name_idx);
             let hash = hash64!(crate::level::PARAM_HASH, name_ptr);
             // Has to already exist
-            let idx = self.dag.levels.get_index_of(&Level::Param(name_ptr, hash)).unwrap();
-            levels.push(LevelPtr::from(DagMarker::ExportFile, idx as usize));
+            match self.dag.levels.get_index_of(&Level::Param(name_ptr, hash)) {
+                Some(idx) => {
+                    levels.push(LevelPtr::from(DagMarker::ExportFile, idx as usize));
+                }
+                None => {
+                    panic!("universe parameter {:?} must already exist as a in export file", self.name_to_string(name_ptr))
+                }
+            }
         }
         LevelsPtr::from(DagMarker::ExportFile, self.dag.uparams.insert_full(Arc::from(levels)).0)
     }
@@ -711,7 +720,8 @@ impl<'a, R: BufRead> Parser<'a, R> {
                 assigned_idx.unwrap().assert_ie(insert_result);
             }
             ExprMData {..} => {
-                panic!("Expr.mdata not supported");
+                eprintln!("Expr.mdata not supported");
+                std::process::exit(2);
             }
             ExprConst {name, levels} => {
                 let name = self.get_name_ptr(name);
@@ -823,6 +833,10 @@ impl<'a, R: BufRead> Parser<'a, R> {
                 assigned_idx.unwrap().assert_ie(insert_result);
             }
             Axiom {name, ty, uparams, is_unsafe} => {
+                if is_unsafe {
+                    eprintln!("unsafe axioms not supported");
+                    std::process::exit(2);
+                }
                 assert!(!is_unsafe);
                 let name = self.get_name_ptr(name);
                 let uparams = self.get_uparams_ptr(&uparams);
@@ -841,6 +855,10 @@ impl<'a, R: BufRead> Parser<'a, R> {
                 }
             }
             Defn {name, ty, uparams, value, hint, safety} => {
+                if matches!(safety, DefinitionSafety::Unsafe | DefinitionSafety::Partial) {
+                    eprintln!("unsafe and partial definitions not supported; found {:?}", safety);
+                    std::process::exit(2);
+                }
                 assert!(!matches!(safety, DefinitionSafety::Unsafe | DefinitionSafety::Partial));
                 let name = self.get_name_ptr(name);
                 let ty = self.get_expr_ptr(ty);
@@ -860,6 +878,10 @@ impl<'a, R: BufRead> Parser<'a, R> {
                 assert!(self.declars.insert(name, theorem).is_none());
             }
             Opaque {name, ty, uparams, value, is_unsafe} => {
+                if is_unsafe {
+                    eprintln!("unsafe opaques not supported");
+                    std::process::exit(2);
+                }
                 assert!(!is_unsafe);
                 let name = self.get_name_ptr(name);
                 let ty = self.get_expr_ptr(ty);
