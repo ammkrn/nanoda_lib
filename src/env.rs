@@ -10,7 +10,7 @@ pub enum ReducibilityHint {
     #[serde(rename = "opaque")]
     Opaque,
     #[serde(rename = "regular")]
-    Regular(u16),
+    Regular(u32),
     #[serde(rename = "abbrev")]
     Abbrev,
 }
