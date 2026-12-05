@@ -1013,23 +1013,22 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         if self.tc_cache.defeq_fail_cache.contains(&defeq_fail_cache_key) {
             return false
         }
-        let x_n = self.whnf_no_unfolding_cheap_proj(x);
-        let y_n = self.whnf_no_unfolding_cheap_proj(y);
-
-        if ((!self.ctx.has_fvars(x_n)) || self.ctx.eager_mode) && Some(y_n) == self.ctx.c_bool_true() {
-            let x_nn = self.whnf(x_n);
-            if Some(x_nn) == self.ctx.c_bool_true() {
+        if ((!self.ctx.has_fvars(x)) || self.ctx.eager_mode) && Some(y) == self.ctx.c_bool_true() {
+            let x_n = self.whnf(x);
+            if Some(x_n) == self.ctx.c_bool_true() {
                 return true
             }
         }
 
-        if let Some(easy) = self.def_eq_quick_check(x_n, y_n) {
-            return easy
-        }
-
-        let result = if let Some(short) = self.proof_irrel_eq(x_n, y_n) {
+        let result = if let Some(short) = self.proof_irrel_eq(x, y) {
             short
         } else {
+            let x_n = self.whnf_no_unfolding_cheap_proj(x);
+            let y_n = self.whnf_no_unfolding_cheap_proj(y);
+            if let Some(easy) = self.def_eq_quick_check(x_n, y_n) {
+                return easy
+            }
+
             match self.lazy_delta_step(x_n, y_n) {
                 FoundEqResult(short) => short,
                 Exhausted(x_n, y_n) => {
