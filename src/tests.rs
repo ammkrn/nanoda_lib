@@ -1,3 +1,4 @@
+mod check_error;
 mod name;
 mod expr;
 mod level;

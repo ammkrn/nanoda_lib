@@ -4,6 +4,8 @@
 //! ```
 #![allow(clippy::too_many_arguments)]
 #![deny(clippy::cast_possible_truncation)]
+// Ignoring the result of a check would accept a rejected declaration.
+#![deny(unused_must_use)]
 
 pub mod debug_printer;
 pub mod env;

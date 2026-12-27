@@ -2,7 +2,7 @@
 
 use crate::env::{ConstructorData, Declar, DeclarInfo, InductiveData, EnvLimit};
 use crate::expr::{BinderStyle, BinderStyle::*};
-use crate::tc::TypeChecker;
+use crate::tc::{CheckErrorKind, TypeChecker};
 use crate::util::TcCtx;
 
 /// From `in ctx, [a, b, c, .., n]`, create `app(app(app(a, b), c).. n)`
@@ -119,8 +119,18 @@ pub fn check_eq<'x, 't: 'x, 'p: 't>(ctx: &'x mut TcCtx<'t, 'p>, declar: &Declar<
     }
 }
 
-#[allow(non_snake_case)]
+/// Check a quotient declaration. Panics if it is rejected.
 pub fn check_quot<'x, 't: 'x, 'p: 't>(ctx: &'x mut TcCtx<'t, 'p>, declar: &Declar<'p>) {
+    if let Err(e) = try_check_quot(ctx, declar) {
+        panic!("invalid quotient declaration {:?}: {}", ctx.debug_print(declar.info().name), e)
+    }
+}
+
+#[allow(non_snake_case)]
+pub(crate) fn try_check_quot<'x, 't: 'x, 'p: 't>(
+    ctx: &'x mut TcCtx<'t, 'p>,
+    declar: &Declar<'p>,
+) -> Result<(), CheckErrorKind> {
     use crate::util::NamePtr;
     let quot_name = ctx.export_file.name_cache.quot.unwrap();
     let quot_mk_name = ctx.export_file.name_cache.quot_mk.unwrap_or_else(|| ctx.str2("Quot", "mk"));
@@ -161,7 +171,7 @@ pub fn check_quot<'x, 't: 'x, 'p: 't>(ctx: &'x mut TcCtx<'t, 'p>, declar: &Decla
     // ensure the imported type is well formed before comparing it with ours.
     {
         let mut tc = TypeChecker::new(ctx, &env, Some(*declar.info()));
-        tc.check_declar_info(declar).unwrap();
+        tc.check_declar_info(declar)?;
     }
     if declar.info().name == quot_name {
         check_eq(ctx, declar);
@@ -279,7 +289,7 @@ pub fn check_quot<'x, 't: 'x, 'p: 't>(ctx: &'x mut TcCtx<'t, 'p>, declar: &Decla
         };
         let mut tc = TypeChecker::new(ctx, &env, Some(*declar.info()));
         tc.assert_def_eq(declar.info().ty, expected_quot_lift.info().ty);
-        return
+        return Ok(())
     } else if declar.info().name == quot_ind_name {
         // {B : @Quot A r → Prop}
         let quot_A_r_prop = arrow!(in ctx; quot_A_r, prop);
@@ -309,8 +319,9 @@ pub fn check_quot<'x, 't: 'x, 'p: 't>(ctx: &'x mut TcCtx<'t, 'p>, declar: &Decla
 
         let mut tc = TypeChecker::new(ctx, &env, Some(*declar.info()));
         tc.assert_def_eq(declar.info().ty, expected_quot_ind.info().ty);
-        return
+        return Ok(())
     } else {
         panic!("invalid quotient declaration {:?}", ctx.debug_print(declar.info().name))
     }
+    Ok(())
 }

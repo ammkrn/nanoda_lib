@@ -55,6 +55,52 @@ pub(crate) enum InferFlag {
     Check,
 }
 
+/// The reason a declaration was rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CheckErrorKind {
+    /// The type of an argument is not definitionally equal to the type the function expects.
+    /// `arg_num` is the position of the argument in the application `f a_1 .. a_n`, counting from 1.
+    AppArgMismatch { arg_num: usize },
+    /// The type of a `let` value is not definitionally equal to the type annotation.
+    LetValueMismatch,
+    /// The type of a declaration's value is not definitionally equal to the declaration's type.
+    DeclarValueMismatch,
+    /// The type of a theorem is in `sort` instead of `Prop`.
+    TheoremNotProp { sort: String },
+}
+
+impl std::fmt::Display for CheckErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AppArgMismatch { arg_num } =>
+                write!(f, "argument {} of an application does not have the type expected by the function", arg_num),
+            Self::LetValueMismatch => write!(f, "the value of a `let` does not have the annotated type"),
+            Self::DeclarValueMismatch => write!(f, "the value does not have the declared type"),
+            Self::TheoremNotProp { sort } =>
+                write!(f, "the type of a theorem must be `Prop` (sort 0); found type {}", sort.escape_debug()),
+        }
+    }
+}
+
+/// Returned by the `try_check_*` functions when a declaration is rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckError {
+    /// The declaration that was being checked. The constructors and recursor rules of an inductive
+    /// type are checked with the type, so errors in them can be reported for the type.
+    pub declar_name: String,
+    pub kind: CheckErrorKind,
+}
+
+impl std::fmt::Display for CheckError {
+    /// Names from the export file are escaped, so the message is always a single line.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "declaration {:?} was rejected: {}", self.declar_name, self.kind)
+    }
+}
+
+impl Error for CheckError {}
+
 pub struct TypeChecker<'x, 't, 'p> {
     pub(crate) ctx: &'x mut TcCtx<'t, 'p>,
     /// An immutable reference to an environment, which contains declarations and notation.
@@ -78,25 +124,40 @@ pub struct TypeChecker<'x, 't, 'p> {
 }
 
 impl<'p> ExportFile<'p> {
-    /// The entry point for checking a declaration `d`.
-    pub fn check_declar(&self, d: &Declar<'p>) {
+    /// The entry point for checking a declaration `d`. Panics if `d` is rejected.
+    pub fn check_declar(&self, d: &Declar<'p>) { self.try_check_declar(d).unwrap_or_else(|e| panic!("{}", e)) }
+
+    /// Check a declaration `d`, returning an error if it is rejected for one of the reasons in
+    /// `CheckErrorKind`. Any other failed check panics.
+    pub fn try_check_declar(&self, d: &Declar<'p>) -> Result<(), CheckError> {
+        self.check_declar_aux(d).map_err(|kind| {
+            let declar_name = self.with_ctx(|ctx| format!("{:?}", ctx.debug_print(d.info().name)));
+            CheckError { declar_name, kind }
+        })
+    }
+
+    fn check_declar_aux(&self, d: &Declar<'p>) -> Result<(), CheckErrorKind> {
         use Declar::*;
         match d {
-            Axiom { .. } => self.with_tc_and_declar(*d.info(), |tc| tc.check_declar_info(d).unwrap()),
-            Inductive(..) => self.check_inductive_declar(d),
-            Quot { .. } => self.with_ctx(|ctx| crate::quot::check_quot(ctx, d)),
+            Axiom { .. } => self.with_tc_and_declar(*d.info(), |tc| tc.check_declar_info(d))?,
+            Inductive(..) => self.check_inductive_declar(d)?,
+            Quot { .. } => self.with_ctx(|ctx| crate::quot::try_check_quot(ctx, d))?,
             Definition { val, .. } | Theorem { val, .. } | Opaque { val, .. } =>
                 self.with_tc_and_declar(*d.info(), |tc| {
-                    tc.check_declar_info(d).unwrap();
-                    let inferred_type = tc.infer(*val, crate::tc::InferFlag::Check);
-                    tc.assert_def_eq(inferred_type, d.info().ty);
-                }),
+                    tc.check_declar_info(d)?;
+                    let inferred_type = tc.infer(*val, crate::tc::InferFlag::Check)?;
+                    if tc.def_eq(inferred_type, d.info().ty) {
+                        Ok(())
+                    } else {
+                        Err(CheckErrorKind::DeclarValueMismatch)
+                    }
+                })?,
             Constructor(ctor_data) => {
-                self.with_tc_and_declar(*d.info(), |tc| tc.check_declar_info(d).unwrap());
+                self.with_tc_and_declar(*d.info(), |tc| tc.check_declar_info(d))?;
                 assert!(self.declars.get(&ctor_data.inductive_name).is_some());
             }
             Recursor(recursor_data) => {
-                self.with_tc_and_declar(*d.info(), |tc| tc.check_declar_info(d).unwrap());
+                self.with_tc_and_declar(*d.info(), |tc| tc.check_declar_info(d))?;
                 match recursor_data.all_inductives.get(0) {
                     None => self.with_ctx(|ctx| {
                         panic!("Recursors must be derived from an associated inductive type, but recursor {:?} had none", ctx.debug_print(recursor_data.info.name))
@@ -136,18 +197,36 @@ impl<'p> ExportFile<'p> {
                 }
             }
         }
+        Ok(())
     }
 
     /// Check all declarations in this export file using a single thread.
+    /// Panics if a declaration is rejected.
     pub fn check_all_declars_serial(&self) {
+        self.try_check_all_declars_serial().unwrap_or_else(|e| panic!("{}", e))
+    }
+
+    /// Check all declarations in this export file using a single thread, stopping at the first
+    /// one that is rejected. See `try_check_declar` for the errors.
+    pub fn try_check_all_declars_serial(&self) -> Result<(), CheckError> {
         for declar in self.declars.values() {
-            self.check_declar(declar);
+            self.try_check_declar(declar)?;
         }
+        Ok(())
     }
 
     /// Check all declarations using workers with the configured stack size.
     /// Values of `num_threads` <= 1 run serially in one worker.
-    pub fn check_all_declars(&self) {
+    /// Panics if a declaration is rejected.
+    pub fn check_all_declars(&self) { self.try_check_all_declars().unwrap_or_else(|e| panic!("{}", e)) }
+
+    /// Check all declarations using workers with the configured stack size.
+    /// Values of `num_threads` <= 1 run serially in one worker.
+    ///
+    /// If declarations are rejected, this returns the error for the first of them in the export
+    /// file, for any number of workers. If a worker panics, so does this function, even if another
+    /// worker found an error. See `try_check_declar` for the errors.
+    pub fn try_check_all_declars(&self) -> Result<(), CheckError> {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
         let num_threads = self.config.num_threads.max(1);
         assert!(self.config.stack_size_bytes > 0, "stack_size_bytes must be greater than zero");
@@ -161,14 +240,16 @@ impl<'p> ExportFile<'p> {
                         .stack_size(self.config.stack_size_bytes)
                         .spawn_scoped(sco, || {
                             if num_threads == 1 {
-                                self.check_all_declars_serial();
+                                self.try_check_all_declars_serial().map_err(|e| (0, e))
                             } else {
                                 loop {
                                     let idx = task_num.fetch_add(1, Relaxed);
                                     if let Some((_, declar)) = self.declars.get_index(idx) {
-                                        self.check_declar(declar);
+                                        if let Err(e) = self.try_check_declar(declar) {
+                                            break Err((idx, e))
+                                        }
                                     } else {
-                                        break
+                                        break Ok(())
                                     }
                                 }
                             }
@@ -178,12 +259,20 @@ impl<'p> ExportFile<'p> {
                         }),
                 )
             }
+            let mut errors = Vec::new();
             for t in handles {
-                if let Err(payload) = t.join() {
-                    std::panic::resume_unwind(payload);
+                match t.join() {
+                    Ok(result) => errors.extend(result.err()),
+                    Err(payload) => std::panic::resume_unwind(payload),
                 }
             }
-        });
+            // Workers take declarations in order and only stop early at an error, so all
+            // declarations before the first error have been checked.
+            match errors.into_iter().min_by_key(|(idx, _)| *idx) {
+                Some((_, e)) => Err(e),
+                None => Ok(()),
+            }
+        })
     }
 }
 
@@ -197,7 +286,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
     /// must not contain duplicate universe parameters, mut not have free variables,
     /// and must have an ascribed type that is actually a type (`infer declaration.type` must
     /// be a sort).
-    pub(crate) fn check_declar_info(&mut self, d: &Declar<'t>) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn check_declar_info(&mut self, d: &Declar<'t>) -> Result<(), CheckErrorKind> {
         use crate::util::FxHashSet;
         let info = d.info();
         assert!(self.ctx.no_dupes_all_params(info.uparams));
@@ -207,17 +296,14 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
           assert!(used_levels.is_subset(&declar_uparams));
         }
         assert!(!self.ctx.has_fvars(info.ty));
-        let inferred_type = self.infer(info.ty, Check);
+        let inferred_type = self.infer(info.ty, Check)?;
         let sort = self.ensure_sort(inferred_type);
 
         // This is sort of a "soft" check in terms of soundness, but for theorems, ensure 
         // that they're propositions.
         if let Declar::Theorem {..} = d {
             if !self.ctx.is_zero(sort) {
-                return Err(Box::<dyn Error>::from(format!("Theorem type for {:?} must be `Prop` (sort 0); found type {:?}",
-                    self.ctx.debug_print(info.name),
-                    self.ctx.debug_print(sort)
-                )))
+                return Err(CheckErrorKind::TheoremNotProp { sort: format!("{:?}", self.ctx.debug_print(sort)) })
             }
         } 
         Ok(())
@@ -281,9 +367,9 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         Some(out)
     }
 
-    pub(crate) fn ensure_infers_as_sort(&mut self, e: ExprPtr<'t>) -> LevelPtr<'t> {
-        let infd = self.infer(e, Check);
-        self.ensure_sort(infd)
+    pub(crate) fn ensure_infers_as_sort(&mut self, e: ExprPtr<'t>) -> Result<LevelPtr<'t>, CheckErrorKind> {
+        let infd = self.infer(e, Check)?;
+        Ok(self.ensure_sort(infd))
     }
 
     pub(crate) fn ensure_sort(&mut self, e: ExprPtr<'t>) -> LevelPtr<'t> {
@@ -308,10 +394,10 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         }
     }
 
-    pub(crate) fn infer_sort_of(&mut self, e: ExprPtr<'t>, flag: InferFlag) -> LevelPtr<'t> {
-        let whnfd = self.infer_then_whnf(e, flag);
+    pub(crate) fn infer_sort_of(&mut self, e: ExprPtr<'t>, flag: InferFlag) -> Result<LevelPtr<'t>, CheckErrorKind> {
+        let whnfd = self.infer_then_whnf(e, flag)?;
         match self.ctx.read_expr(whnfd) {
-            Sort { level, .. } => level,
+            Sort { level, .. } => Ok(level),
             _ => panic!("infer_sort_of could not infer a sort"),
         }
     }
@@ -324,7 +410,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         let (_, name, _, args) = self.ctx.unfold_const_apps(y)?;
         let ConstructorData { inductive_name, num_params, num_fields, .. } = self.env.get_constructor(&name)?;
         if args.len() == (*num_params + *num_fields) as usize && self.env.can_be_struct(inductive_name) {
-            let (x_type, y_type) = (self.infer(x, InferOnly), self.infer(y, InferOnly));
+            let (x_type, y_type) = (self.infer_only(x), self.infer_only(y));
             if self.def_eq(x_type, y_type) {
                 for i in (*num_params as usize)..args.len() {
                     let proj = self.ctx.mk_proj(*inductive_name, i - *num_params as usize, x);
@@ -366,7 +452,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
 
     // For structures that carry no additional information, elements with the same type are def_eq.
     fn def_eq_unit(&mut self, x: ExprPtr<'t>, y: ExprPtr<'t>) -> Option<bool> {
-        let x_ty = self.infer_then_whnf(x, InferOnly);
+        let x_ty = self.infer_only_then_whnf(x);
         let (_, name, _levels, _) = self.ctx.unfold_const_apps(x_ty)?;
         let InductiveData { all_ctor_names, .. } = self.env.get_structure(&name, false)?;
         let ctor_name = &all_ctor_names[0];
@@ -374,7 +460,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         if ctor.num_fields != 0 {
             return None
         }
-        let y_type = self.infer(y, InferOnly);
+        let y_type = self.infer_only(y);
         Some(self.def_eq(x_ty, y_type))
     }
 
@@ -485,13 +571,30 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         args.get(i).copied()
     }
 
-    pub(crate) fn infer_then_whnf(&mut self, e: ExprPtr<'t>, flag: InferFlag) -> ExprPtr<'t> {
-        let ty = self.infer(e, flag);
+    pub(crate) fn infer_then_whnf(&mut self, e: ExprPtr<'t>, flag: InferFlag) -> Result<ExprPtr<'t>, CheckErrorKind> {
+        let ty = self.infer(e, flag)?;
+        Ok(self.whnf(ty))
+    }
+
+    /// Infer the type of an expression already known to be well typed.
+    pub(crate) fn infer_only(&mut self, e: ExprPtr<'t>) -> ExprPtr<'t> {
+        // Every error comes from a comparison that is only made for `Check`.
+        self.infer(e, InferOnly).unwrap_or_else(|e| unreachable!("error from `InferOnly`: {}", e))
+    }
+
+    pub(crate) fn infer_only_then_whnf(&mut self, e: ExprPtr<'t>) -> ExprPtr<'t> {
+        let ty = self.infer_only(e);
         self.whnf(ty)
     }
 
-    fn infer_proj(&mut self, ty_name: NamePtr<'t>, idx: usize, structure: ExprPtr<'t>, flag: InferFlag) -> ExprPtr<'t> {
-        let structure_ty = self.infer_then_whnf(structure, flag);
+    fn infer_proj(
+        &mut self,
+        ty_name: NamePtr<'t>,
+        idx: usize,
+        structure: ExprPtr<'t>,
+        flag: InferFlag,
+    ) -> Result<ExprPtr<'t>, CheckErrorKind> {
+        let structure_ty = self.infer_then_whnf(structure, flag)?;
         let structure_ty_may_be_prop = self.may_be_prop(structure_ty).0;
         let (_, struct_ty_name, struct_ty_levels, struct_ty_args) = self.ctx.unfold_const_apps(structure_ty).unwrap();
 
@@ -534,31 +637,33 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
                 if structure_ty_may_be_prop && !self.is_prop(binder_type).0 {
                     panic!("infer_proj prop")
                 }
-                binder_type
+                Ok(binder_type)
             }
             _ => panic!("Ran out of constructor telescope getting field"),
         }
     }
 
-    pub(crate) fn infer(&mut self, e: ExprPtr<'t>, flag: InferFlag) -> ExprPtr<'t> {
+    /// Infer the type of `e`. After an error, `ctx` may still have open binders, so the caller has
+    /// to return the error and drop `ctx` without checking anything else.
+    pub(crate) fn infer(&mut self, e: ExprPtr<'t>, flag: InferFlag) -> Result<ExprPtr<'t>, CheckErrorKind> {
         if let Some(cached) = self.tc_cache.infer_cache_check.get(&e).copied() {
-            return cached
+            return Ok(cached)
         }
         if flag == InferFlag::InferOnly {
             if let Some(cached) = self.tc_cache.infer_cache_no_check.get(&e).copied() {
-                return cached
+                return Ok(cached)
             }
         }
         let r = match self.ctx.read_expr(e) {
             Local { binder_type, .. } => binder_type,
             Var { .. } => panic!("no loose bvars allowed in infer"),
             Sort { level, .. } => self.infer_sort(level, flag),
-            App { .. } => self.infer_app(e, flag),
-            Pi { .. } => self.infer_pi(e, flag),
-            Lambda { .. } => self.infer_lambda(e, flag),
-            Let { binder_type, val, body, .. } => self.infer_let(binder_type, val, body, flag),
+            App { .. } => self.infer_app(e, flag)?,
+            Pi { .. } => self.infer_pi(e, flag)?,
+            Lambda { .. } => self.infer_lambda(e, flag)?,
+            Let { binder_type, val, body, .. } => self.infer_let(binder_type, val, body, flag)?,
             Const { name, levels, .. } => self.infer_const(name, levels, flag),
-            Proj { ty_name, idx, structure, .. } => self.infer_proj(ty_name, idx, structure, flag),
+            Proj { ty_name, idx, structure, .. } => self.infer_proj(ty_name, idx, structure, flag)?,
             NatLit { .. } => {
                 assert!(self.ctx.export_file.config.nat_extension);
                 self.ctx.nat_type().unwrap()
@@ -576,7 +681,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
                 self.tc_cache.infer_cache_check.insert(e, r);
             }
         }
-        r
+        Ok(r)
     }
 
     fn infer_sort(&mut self, l: LevelPtr<'t>, flag: InferFlag) -> ExprPtr<'t> {
@@ -587,16 +692,17 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         self.ctx.mk_sort(out)
     }
 
-    fn infer_app(&mut self, e: ExprPtr<'t>, flag: InferFlag) -> ExprPtr<'t> {
+    fn infer_app(&mut self, e: ExprPtr<'t>, flag: InferFlag) -> Result<ExprPtr<'t>, CheckErrorKind> {
         let (mut fun, mut args) = self.ctx.unfold_apps_stack(e);
+        let num_args = args.len();
         let mut ctx = Vec::new();
-        fun = self.infer(fun, flag);
+        fun = self.infer(fun, flag)?;
         while !args.is_empty() {
             match self.ctx.read_expr(fun) {
                 Pi { binder_type, body, .. } => {
                     let arg = args.pop().unwrap();
                     if flag == Check {
-                        let arg_type = self.infer(arg, flag);
+                        let arg_type = self.infer(arg, flag)?;
                         let binder_type = self.ctx.inst(binder_type, ctx.as_slice());
                         let outer_scope_eager_setting = self.ctx.eager_mode;
                         if self.ctx.is_eager_reduce_app(arg) {
@@ -604,9 +710,12 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
                         }
                         // `arg_type` and `binder_type` get swapped here to accommodate the 
                         // eager reduction branch in `def_eq` being focused on reducing the lhs.
-                        self.assert_def_eq(binder_type, arg_type);
+                        let arg_ok = self.def_eq(binder_type, arg_type);
                         // replace the outer scope's setting before next iteration
                         self.ctx.eager_mode = outer_scope_eager_setting;
+                        if !arg_ok {
+                            return Err(CheckErrorKind::AppArgMismatch { arg_num: num_args - args.len() })
+                        }
                     }
                     ctx.push(arg);
                     fun = body;
@@ -625,7 +734,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
                 }
             }
         }
-        self.ctx.inst(fun, ctx.as_slice())
+        Ok(self.ctx.inst(fun, ctx.as_slice()))
     }
 
     //fn infer_app(&mut self, e: ExprPtr<'t>, flag: InferFlag) -> ExprPtr<'t> {
@@ -652,13 +761,13 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
     //    }
     //}
 
-    fn infer_lambda(&mut self, mut e: ExprPtr<'t>, flag: InferFlag) -> ExprPtr<'t> {
+    fn infer_lambda(&mut self, mut e: ExprPtr<'t>, flag: InferFlag) -> Result<ExprPtr<'t>, CheckErrorKind> {
         let mut locals = Vec::new();
         let start_pos = self.ctx.dbj_level_counter;
         while let Lambda { binder_name, binder_style, binder_type, body, .. } = self.ctx.read_expr(e) {
             let binder_type = self.ctx.inst(binder_type, locals.as_slice());
             if let Check = flag {
-                self.infer_sort_of(binder_type, flag);
+                self.infer_sort_of(binder_type, flag)?;
             }
 
             let local = self.ctx.mk_dbj_level(binder_name, binder_style, binder_type);
@@ -667,7 +776,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         }
 
         let instd = self.ctx.inst(e, locals.as_slice());
-        let infd = self.infer(instd, flag);
+        let infd = self.infer(instd, flag)?;
         let mut abstrd = self.ctx.abstr_levels(infd, start_pos);
         while let Some(local) = locals.pop() {
             match self.ctx.read_expr(local) {
@@ -679,28 +788,28 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
                 _ => panic!(),
             }
         }
-        abstrd
+        Ok(abstrd)
     }
 
-    fn infer_pi(&mut self, mut e: ExprPtr<'t>, flag: InferFlag) -> ExprPtr<'t> {
+    fn infer_pi(&mut self, mut e: ExprPtr<'t>, flag: InferFlag) -> Result<ExprPtr<'t>, CheckErrorKind> {
         let mut universes = Vec::new();
         let mut locals = Vec::new();
         let c0 = self.ctx.dbj_level_counter;
         while let Pi { binder_name, binder_style, binder_type, body, .. } = self.ctx.read_expr(e) {
             let binder_type = self.ctx.inst(binder_type, locals.as_slice());
-            let dom_univ = self.infer_sort_of(binder_type, flag);
+            let dom_univ = self.infer_sort_of(binder_type, flag)?;
             universes.push(dom_univ);
             locals.push(self.ctx.mk_dbj_level(binder_name, binder_style, binder_type));
             e = body;
         }
         let instd = self.ctx.inst(e, locals.as_slice());
-        let mut infd = self.infer_sort_of(instd, flag);
+        let mut infd = self.infer_sort_of(instd, flag)?;
         while let (Some(universe), Some(local)) = (universes.pop(), locals.pop()) {
             infd = self.ctx.imax(universe, infd);
             self.ctx.replace_dbj_level(local);
         }
         assert_eq!(c0, self.ctx.dbj_level_counter);
-        self.ctx.mk_sort(infd)
+        Ok(self.ctx.mk_sort(infd))
     }
 
     fn infer_let(
@@ -709,13 +818,15 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         val: ExprPtr<'t>,
         body: ExprPtr<'t>,
         flag: InferFlag,
-    ) -> ExprPtr<'t> {
+    ) -> Result<ExprPtr<'t>, CheckErrorKind> {
         if flag == Check {
             // The binder type has to be a type
-            self.infer_sort_of(binder_type, flag);
-            let val_ty = self.infer(val, flag);
-            // assert that the type annotation of the let value is appropriate.
-            self.assert_def_eq(val_ty, binder_type);
+            self.infer_sort_of(binder_type, flag)?;
+            let val_ty = self.infer(val, flag)?;
+            // check that the type annotation of the let value is appropriate.
+            if !self.def_eq(val_ty, binder_type) {
+                return Err(CheckErrorKind::LetValueMismatch)
+            }
         }
         let body = self.ctx.inst(body, &[val]);
         self.infer(body, flag)
@@ -725,7 +836,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
     #[allow(dead_code)]
     pub(crate) fn strong_reduce(&mut self, e: ExprPtr<'t>, reduce_types: bool, reduce_proofs: bool) -> ExprPtr<'t> {
         if (!reduce_types) || (!reduce_proofs) {
-            let ty = self.infer(e, InferOnly);
+            let ty = self.infer_only(e);
             if !reduce_types && matches!(self.ctx.read_expr(ty), Sort {..}) {
                 return e
             }
@@ -1076,13 +1187,13 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         if !rec.is_k {
             return None
         }
-        let major_ty = self.infer_then_whnf(major, InferOnly);
+        let major_ty = self.infer_only_then_whnf(major);
         let f = self.ctx.unfold_apps_fun(major_ty);
         match (self.ctx.read_expr(f), self.ctx.get_major_induct(rec)) {
             (Const { name, .. }, Some(n)) if name == n => {
                 let new_ctor_app = self.mk_nullary_ctor(major_ty, rec.num_params as usize)?;
                 // This sometimes has free variables.
-                let new_type = self.infer(new_ctor_app, InferOnly);
+                let new_type = self.infer_only(new_ctor_app);
                 if self.def_eq(major_ty, new_type) {
                     Some(new_ctor_app)
                 } else {
@@ -1106,7 +1217,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         if (!self.env.can_be_struct(&ind_name)) || self.is_ctor_app(e).is_some() {
             e
         } else {
-            let e_type = self.infer_then_whnf(e, InferOnly);
+            let e_type = self.infer_only_then_whnf(e);
             let e_type_f = self.ctx.unfold_apps_fun(e_type);
             match self.ctx.read_expr(e_type_f) {
                 Const { name, .. } if name == ind_name => {
@@ -1369,7 +1480,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
     }
 
     pub fn is_prop(&mut self, e: ExprPtr<'t>) -> (bool, ExprPtr<'t>) {
-        let ty = self.infer_then_whnf(e, InferOnly);
+        let ty = self.infer_only_then_whnf(e);
         match self.ctx.read_expr(ty) {
             Sort { level, .. } => (self.ctx.is_zero(level), ty),
             _ => panic!("expected a sort")
@@ -1377,7 +1488,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
     }
 
     pub fn may_be_prop(&mut self, e: ExprPtr<'t>) -> (bool, ExprPtr<'t>) {
-        let ty = self.infer_then_whnf(e, InferOnly);
+        let ty = self.infer_only_then_whnf(e);
         match self.ctx.read_expr(ty) {
             Sort { level, .. } => (self.ctx.may_be_prop(level), ty),
             _ => panic!("expected a sort")
@@ -1385,7 +1496,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
     }
 
     pub fn is_proof(&mut self, e: ExprPtr<'t>) -> (bool, ExprPtr<'t>) {
-        let infd = self.infer(e, InferOnly);
+        let infd = self.infer_only(e);
         (self.is_prop(infd).0, infd)
     }
 
@@ -1393,7 +1504,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         match self.is_proof(x) {
             (false, _) => None,
             (true, l_type) => {
-                let r_type = self.infer(y, InferOnly);
+                let r_type = self.infer_only(y);
                 Some(self.def_eq(l_type, r_type))
             }
         }
@@ -1405,7 +1516,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
 
     fn try_eta_expansion_aux(&mut self, x: ExprPtr<'t>, y: ExprPtr<'t>) -> bool {
         if let Lambda { .. } = self.ctx.read_expr(x) {
-            let y_ty = self.infer_then_whnf(y, InferOnly);
+            let y_ty = self.infer_only_then_whnf(y);
             if let Pi { binder_name, binder_type, binder_style, .. } = self.ctx.read_expr(y_ty) {
                 let v0 = self.ctx.mk_var(0);
                 let new_body = self.ctx.mk_app(y, v0);

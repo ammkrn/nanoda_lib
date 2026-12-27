@@ -1,0 +1,9 @@
+{
+  "export_file_path": "test_resources/AppTypeMismatch/valid_export",
+  "permitted_axioms": [],
+  "unpermitted_axiom_hard_error": true,
+  "print_axioms": false,
+  "pp_declars": ["imp_self"],
+  "pp_to_stdout": true,
+  "print_success_message": true
+}

@@ -1,6 +1,6 @@
 use crate::env::{ConstructorData, Declar, DeclarInfo, DeclarMap, InductiveData, RecRule, RecursorData};
 use crate::expr::{BinderStyle, Expr::*};
-use crate::tc::{InferFlag, TypeChecker};
+use crate::tc::{CheckErrorKind, InferFlag, TypeChecker};
 use crate::util::{FxHashSet, ExportFile, ExprPtr, FxIndexMap, LevelPtr, LevelsPtr, NamePtr, TcCtx, new_fx_hash_set};
 use std::sync::Arc;
 
@@ -31,7 +31,7 @@ impl<'t, 'p: 't> ExportFile<'p> {
         }
     }
 
-    pub(crate) fn check_inductive_declar(&self, d: &Declar<'t>) {
+    pub(crate) fn check_inductive_declar(&self, d: &Declar<'t>) -> Result<(), CheckErrorKind> {
         let (ind, block_start, block_end, env_limit) = match d {
             Declar::Inductive(ind) => {
                 // Assert computed `is_recursive` value matches the export file. Lean considers
@@ -68,9 +68,8 @@ impl<'t, 'p: 't> ExportFile<'p> {
         self.with_ctx(|ctx| {
             // The **unmodified** types and constructors for all of the types in this mutual block.
             let unmodified_tys_ctors = ctx.with_tc(env_limit, |tc| {
-                tc.check_declar_info(d).unwrap();
-                tc.collect_unmodified_mutuals(ind)
-            });
+                tc.check_declar_info(d).map(|()| tc.collect_unmodified_mutuals(ind))
+            })?;
 
             // Initialize the big chunk of state used throughout the process of checking
             // this inductive declaration.
@@ -87,17 +86,16 @@ impl<'t, 'p: 't> ExportFile<'p> {
             ctx.with_tc_and_env_ext(&ind_ty_ext1, env_limit, |tc| {
                 for ind in st.all_inductives_incl_specialized.iter() {
                     for ctor in ind.ctors.iter() {
-                        tc.check_ctor(&st, ind.name, ctor.ty)
+                        tc.check_ctor(&st, ind.name, ctor.ty)?;
                     }
                 }
-            });
+                Ok::<_, CheckErrorKind>(())
+            })?;
             
             for i in block_start..block_end {
                 if let (_, Declar::Recursor(rec_info)) = ctx.export_file.declars.get_index(i).unwrap() {
                     for rr in rec_info.rec_rules.iter() {
-                        ctx.with_tc(env_limit, |tc| {
-                            tc.infer(rr.val, InferFlag::Check);
-                        })
+                        ctx.with_tc(env_limit, |tc| tc.infer(rr.val, InferFlag::Check))?;
                     }
                 }
             }
@@ -107,13 +105,13 @@ impl<'t, 'p: 't> ExportFile<'p> {
 
             // The constructed recursors and rec rules
             let recursors = ctx.with_tc_and_env_ext(&ctor_extension, env_limit, |tc| {
-                tc.mk_elim_level(&mut st);
+                tc.mk_elim_level(&mut st)?;
                 tc.init_k_target(&mut st);
                 tc.mk_majors(&mut st);
                 tc.mk_motives(&mut st);
                 tc.mk_minors(&mut st);
-                tc.mk_recursors(&st)
-            });
+                Ok::<_, CheckErrorKind>(tc.mk_recursors(&st))
+            })?;
 
             // The last temporary environment extension, which also includes the recursors.
             let recursor_extension = {
@@ -145,7 +143,8 @@ impl<'t, 'p: 't> ExportFile<'p> {
                     tc.assert_nonnested_ctors_def_eq(&st);
                     tc.assert_nonnested_recursors_def_eq(&st, &recursors);
                 }
-            })
+            });
+            Ok(())
         })
     }
 }
@@ -901,7 +900,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         st: &InductiveCheckState<'t>,
         parent_ind_name: NamePtr<'t>,
         mut ctor_type_cursor: ExprPtr<'t>,
-    ) {
+    ) -> Result<(), CheckErrorKind> {
         self.tc_cache.clear();
         for i in 0..st.local_params.len() {
             let local_param = st.local_params[i];
@@ -915,7 +914,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         }
         // Non-param constructor args.
         while let Pi { binder_name, binder_type, binder_style, body, .. } = self.ctx.read_expr(ctor_type_cursor) {
-            let s = self.ensure_infers_as_sort(binder_type);
+            let s = self.ensure_infers_as_sort(binder_type)?;
             // The inductive being constructed either has to be a `Prop`,
             // or the constructor argument's type has to be <= the inductive's
             // type.
@@ -930,7 +929,8 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         }
         // The end of the constructor has to be of the form `parentIndConst params* indices*`
         // as in `List A` or `Nat.le x y`
-        assert!(self.is_valid_ind_app(st, parent_ind_name, ctor_type_cursor))
+        assert!(self.is_valid_ind_app(st, parent_ind_name, ctor_type_cursor));
+        Ok(())
     }
 
     // Test large elimination for an inductive that we know is...
@@ -952,7 +952,11 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
     // inductive MyTypeSmall (A : Type) : Nat → Prop
     // | mk (m : Nat) (n : Nat) : MyTypeSmall A n
     //```
-    fn large_elim_test_aux(&mut self, mut ctor_type_cursor: ExprPtr<'t>, mut rem_params: usize) -> bool {
+    fn large_elim_test_aux(
+        &mut self,
+        mut ctor_type_cursor: ExprPtr<'t>,
+        mut rem_params: usize,
+    ) -> Result<bool, CheckErrorKind> {
         self.tc_cache.clear();
         let mut non_prop_ctor_telescope_elems = Vec::new();
         loop {
@@ -965,7 +969,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
                 Pi { binder_name, binder_style, binder_type, body, .. } => {
                     let local = self.ctx.mk_unique(binder_name, binder_style, binder_type);
                     ctor_type_cursor = self.ctx.inst(body, &[local]);
-                    let binder_type_level = self.ensure_infers_as_sort(binder_type);
+                    let binder_type_level = self.ensure_infers_as_sort(binder_type)?;
                     // If the binder type is NOT in sort 0, add it to the list
                     // of constructor args that need to be checked
                     if !self.ctx.is_zero(binder_type_level) {
@@ -984,13 +988,13 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         // if the list of non-prop constructor args is NOT a subset of
         // the exprs being applied to the inductive (which is params + indices)
         // then we can say that this type only eliminates into Prop/Sort 0
-        non_prop_ctor_telescope_elems.iter().all(|arg| ind_ty_params_and_indices.contains(arg))
+        Ok(non_prop_ctor_telescope_elems.iter().all(|arg| ind_ty_params_and_indices.contains(arg)))
     }
 
-    fn large_elim_test(&mut self, st: &InductiveCheckState<'t>) -> bool {
+    fn large_elim_test(&mut self, st: &InductiveCheckState<'t>) -> Result<bool, CheckErrorKind> {
         if st.is_nonzero.unwrap() {
             // If our inductive is in `Type <n>`, it's large eliminating
-            return true
+            return Ok(true)
         }
 
         match st.all_inductives_incl_specialized.as_slice() {
@@ -998,17 +1002,17 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
             [ind_ty] => {
                 match ind_ty.ctors.as_slice() {
                     // This type is an empty prop (has no constructors)
-                    [] => true,
+                    [] => Ok(true),
                     // At this point, we know that we're dealing with an inductive that...
                     // 1. is not a mutual inductive (ind_types = 1)
                     // 2. is an inductive proposition (because its result sort is Prop/0)
                     // 3. has one and only one constructor
                     [ctor] => self.large_elim_test_aux(ctor.ty, st.local_params.len()),
                     // More than one constructor; no large elimination.
-                    _ => false,
+                    _ => Ok(false),
                 }
             }
-            _ => false,
+            _ => Ok(false),
         }
     }
 
@@ -1029,8 +1033,8 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         }
     }
 
-    fn mk_elim_level(&mut self, st: &mut InductiveCheckState<'t>) {
-        if self.large_elim_test(st) {
+    fn mk_elim_level(&mut self, st: &mut InductiveCheckState<'t>) -> Result<(), CheckErrorKind> {
+        if self.large_elim_test(st)? {
             let elim_level = self.gen_elim_level(st);
             let elim_level = self.ctx.param(elim_level);
             // Extra work since you want the new thing at the front of the vector (in position 0)
@@ -1049,6 +1053,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
             st.elim_level = Some(self.ctx.zero());
             st.rec_uparams = Some(st.uparams);
         };
+        Ok(())
     }
 
     /// To be a target for k-like reduction, a type cannot be mutual or nested, must be an inductive
@@ -1156,7 +1161,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         let mut out = Vec::new();
         for (i, rec_arg) in rec_args.iter().copied().enumerate() {
             self.tc_cache.clear();
-            let u_i_ty = self.infer_then_whnf(rec_arg, crate::tc::InferFlag::InferOnly);
+            let u_i_ty = self.infer_only_then_whnf(rec_arg);
             let (arg_ty, xs) = self.handle_rec_args_aux(u_i_ty);
             let (ind_ty_idx, applied_indices) = self.get_i_indices(st, arg_ty);
             let motive = st.motives.get(ind_ty_idx).copied().expect("Failed to get specified motive");
@@ -1226,7 +1231,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         let flat_mapped_minors = st.minors.iter().flat_map(|v| v.iter().copied()).collect::<Vec<ExprPtr>>();
         for rec_ctor_arg in rec_ctor_args.iter().copied() {
             self.tc_cache.clear();
-            let u_i_ty = self.infer_then_whnf(rec_ctor_arg, InferFlag::InferOnly);
+            let u_i_ty = self.infer_only_then_whnf(rec_ctor_arg);
             let (u_i_ty, xs) = self.handle_rec_args_aux(u_i_ty);
             let (it_idx, applied_indices) = self.get_i_indices(st, u_i_ty);
             let it_name = st.all_inductives_incl_specialized.get(it_idx).map(|x| x.name).unwrap();

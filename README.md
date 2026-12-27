@@ -16,6 +16,21 @@ Export files can be created with [lean4export](https://github.com/leanprover/lea
 
 The library component can be imported and used as a normal rust crate by specifying it as a dependency in a `Cargo.toml` file.
 
+`ExportFile::try_check_all_declars` checks all declarations. If a declaration is rejected for one of these reasons, it returns a `CheckError` with the declaration's name and the reason:
+
+- `AppArgMismatch`: an argument of an application does not have the type the function expects. The error includes the position of the argument, counting from 1 and including implicit arguments.
+- `LetValueMismatch`: the value of a `let` does not have the annotated type.
+- `DeclarValueMismatch`: the value of a declaration does not have the declared type.
+- `TheoremNotProp`: the type of a theorem is not a `Prop`.
+
+`try_check_all_declars_serial` and `try_check_declar` return the same errors. `check_all_declars`, `check_all_declars_serial` and `check_declar` panic instead.
+
+Any other failed check panics in all of these functions. Examples are applying something that is not a function, an invalid projection, and a recursor that differs from the one the checker derives. A panic also means that the export file was not accepted.
+
+## Exit status for rejected declarations
+
+If a declaration is rejected for one of the four reasons above, `nanoda_bin` prints the error to stderr, prints nothing to stdout, and exits with status 1. Status 1 alone does not mean that a declaration was rejected, because other errors, such as an invalid configuration file, also use it. The message on stderr tells them apart.
+
 # Configuration file
 
 The execution conditions of `nanoda_bin` are determined by a json configuration file, there is no old school CLI. This was a conscious design choice to accommodate modern development practices (checking in to version control, use with CI and automation) and what we envision to be the most likely use case for external type checkers (running a suite of external checkers). The UI for external checkers is somewhat TBD and is expected to evolve as the community starts to integrate these into what they're doing.
