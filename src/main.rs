@@ -25,7 +25,7 @@ fn use_config(config_path: &Path) -> Result<Option<String>, Box<dyn Error>> {
     let mut pp_destination = cfg.get_pp_destination()?;
     let (export_file, skipped_axioms) = cfg.to_export_file()?;
     // Check the environment
-    export_file.check_all_declars();
+    export_file.try_check_all_declars()?;
     // Pretty print as necessary
     let pp_errs = export_file.pp_selected_declars(pp_destination.as_mut());
     if export_file.config.print_success_message {

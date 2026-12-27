@@ -9,9 +9,12 @@ fn run_checker(config_path: &str) -> Output {
 #[test]
 fn accepts_well_typed_application() {
     let out = run_checker("test_resources/AppTypeMismatch/valid_config.json");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr);
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "Checked 1 declarations with no errors\n");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(out.status.code(), Some(0));
+    // The pretty printed theorem comes first.
+    assert!(stdout.contains("imp_self"), "{}", stdout);
+    assert!(stdout.ends_with("Checked 1 declarations with no errors\n"), "{}", stdout);
 }
 
 /// The same theorem, but the lambda is applied to `P : Prop` instead of `p : P`. The type of the
@@ -19,8 +22,13 @@ fn accepts_well_typed_application() {
 #[test]
 fn rejects_ill_typed_application_with_error_status() {
     let out = run_checker("test_resources/AppTypeMismatch/config.json");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr);
-    assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(stderr.contains("imp_self"), "{}", stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "Error: declaration \"imp_self\" was rejected: \
+         argument 1 of an application does not have the type expected by the function\n\n\
+         run with `-h` or `--help` for help\n"
+    );
+    assert_eq!(out.status.code(), Some(1));
+    // Neither the success message nor the pretty printed theorem.
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
 }

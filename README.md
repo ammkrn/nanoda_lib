@@ -16,6 +16,8 @@ Export files can be created with [lean4export](https://github.com/leanprover/lea
 
 The library component can be imported and used as a normal rust crate by specifying it as a dependency in a `Cargo.toml` file.
 
+`ExportFile::try_check_all_declars` returns an error if a declaration is rejected because of a type mismatch, and `ExportFile::check_all_declars` panics instead. Both panic if any other check fails, so a panic also means that the export file was not accepted.
+
 # Configuration file
 
 The execution conditions of `nanoda_bin` are determined by a json configuration file, there is no old school CLI. This was a conscious design choice to accommodate modern development practices (checking in to version control, use with CI and automation) and what we envision to be the most likely use case for external type checkers (running a suite of external checkers). The UI for external checkers is somewhat TBD and is expected to evolve as the community starts to integrate these into what they're doing.
